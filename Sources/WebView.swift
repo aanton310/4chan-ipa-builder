@@ -4,7 +4,9 @@ import WebKit
 
 struct WebView: UIViewRepresentable {
     let url: URL
+    @ObservedObject var downloadManager: VideoDownloadManager
     let onThemeChange: (Color, Bool) -> Void
+    let onNavigationStateChange: (URL?, Bool) -> Void
 
     func makeUIView(context: Context) -> WKWebView {
         let userContentController = WKUserContentController()
@@ -12,9 +14,13 @@ struct WebView: UIViewRepresentable {
             WeakScriptMessageHandler(delegate: context.coordinator),
             name: "themeColor"
         )
+        userContentController.add(
+            WeakScriptMessageHandler(delegate: context.coordinator),
+            name: "downloadVideo"
+        )
         userContentController.addUserScript(
             WKUserScript(
-                source: Self.themeAndViewportScript,
+                source: Self.pageEnhancementScript,
                 injectionTime: .atDocumentEnd,
                 forMainFrameOnly: true
             )
@@ -46,8 +52,7 @@ struct WebView: UIViewRepresentable {
             for: .valueChanged
         )
         webView.scrollView.refreshControl = refreshControl
-        context.coordinator.webView = webView
-        context.coordinator.onThemeChange = onThemeChange
+        context.coordinator.attach(to: webView)
 
         webView.load(URLRequest(url: url))
         return webView
@@ -56,11 +61,17 @@ struct WebView: UIViewRepresentable {
     func updateUIView(_ uiView: WKWebView, context: Context) {}
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(onThemeChange: onThemeChange)
+        Coordinator(
+            downloadManager: downloadManager,
+            onThemeChange: onThemeChange,
+            onNavigationStateChange: onNavigationStateChange
+        )
     }
 
-    private static let themeAndViewportScript = """
+    private static let pageEnhancementScript = """
     (function() {
+        var VIDEO_REGEX = /\\.(webm|mp4|mov|m4v)(\\?.*|#.*)?$/i;
+
         function ensureViewport() {
             var meta = document.querySelector('meta[name="viewport"]');
             if (!meta) {
@@ -84,22 +95,112 @@ struct WebView: UIViewRepresentable {
             window.webkit.messageHandlers.themeColor.postMessage(bg || 'rgb(255, 255, 238)');
         }
 
+        function resolveURL(raw) {
+            try {
+                return new URL(raw, window.location.href).href;
+            } catch (e) {
+                return null;
+            }
+        }
+
+        function requestVideoDownload(rawUrl, suggestedName) {
+            var absUrl = resolveURL(rawUrl);
+            if (!absUrl) return;
+            if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.downloadVideo) {
+                window.webkit.messageHandlers.downloadVideo.postMessage({
+                    url: absUrl,
+                    filename: suggestedName || ''
+                });
+            }
+        }
+
+        function createDownloadButton(url, filename, floating) {
+            var btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'chan-video-dl-btn';
+            btn.textContent = floating ? '⬇ Descargar' : '⬇';
+            btn.setAttribute('aria-label', 'Descargar video');
+            btn.style.cssText = floating
+                ? 'position:absolute;top:8px;right:8px;z-index:9999;background:rgba(17,119,67,0.92);color:#fff;border:1px solid rgba(255,255,255,0.28);border-radius:14px;padding:4px 10px;font-size:12px;font-weight:600;line-height:1.2;cursor:pointer;backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px);'
+                : 'display:inline-flex;align-items:center;justify-content:center;margin-left:6px;padding:2px 7px;background:#117743;color:#fff;border:none;border-radius:6px;font-size:11px;font-weight:700;line-height:1.3;vertical-align:middle;cursor:pointer;';
+
+            btn.addEventListener('click', function(e) {
+                e.preventDefault();
+                e.stopPropagation();
+                requestVideoDownload(url, filename);
+            }, true);
+            return btn;
+        }
+
+        function enhanceVideoLinks() {
+            var fileTexts = document.querySelectorAll('.fileText');
+            for (var i = 0; i < fileTexts.length; i++) {
+                var container = fileTexts[i];
+                if (container.dataset.chanDlBound === '1') continue;
+                var link = container.querySelector('a[href]');
+                if (!link) continue;
+                var href = link.getAttribute('href') || '';
+                if (!VIDEO_REGEX.test(href)) continue;
+
+                container.dataset.chanDlBound = '1';
+                var suggested = link.getAttribute('download') || link.getAttribute('title') || link.textContent || '';
+                container.appendChild(createDownloadButton(href, suggested, false));
+            }
+
+            var videos = document.querySelectorAll('video');
+            for (var j = 0; j < videos.length; j++) {
+                var video = videos[j];
+                if (video.dataset.chanDlVideoBound === '1') continue;
+                var src = video.currentSrc || video.getAttribute('src') || '';
+                if (!src) {
+                    var sourceEl = video.querySelector('source[src]');
+                    if (sourceEl) src = sourceEl.getAttribute('src') || '';
+                }
+                if (!src || !VIDEO_REGEX.test(src)) continue;
+
+                var parent = video.parentElement;
+                if (!parent) continue;
+                video.dataset.chanDlVideoBound = '1';
+
+                if (parent !== document.body) {
+                    var parentStyle = getComputedStyle(parent);
+                    if (parentStyle.position === 'static') {
+                        parent.style.position = 'relative';
+                    }
+                    if (!parent.querySelector('.chan-video-dl-btn')) {
+                        var fileText = parent.closest('.file') ? parent.closest('.file').querySelector('.fileText a[href]') : null;
+                        var name = fileText ? (fileText.getAttribute('title') || fileText.textContent || '') : '';
+                        parent.appendChild(createDownloadButton(src, name, true));
+                    }
+                }
+            }
+        }
+
         ensureViewport();
         reportTheme();
-        window.addEventListener('load', reportTheme);
+        enhanceVideoLinks();
+        window.addEventListener('load', function() {
+            reportTheme();
+            enhanceVideoLinks();
+        });
 
         if (typeof MutationObserver !== 'undefined') {
-            var themeTimer = null;
-            var scheduleThemeReport = function() {
-                clearTimeout(themeTimer);
-                themeTimer = setTimeout(reportTheme, 100);
+            var updateTimer = null;
+            var scheduleUpdate = function() {
+                clearTimeout(updateTimer);
+                updateTimer = setTimeout(function() {
+                    reportTheme();
+                    enhanceVideoLinks();
+                }, 120);
             };
-            var observer = new MutationObserver(scheduleThemeReport);
-            if (document.head) {
-                observer.observe(document.head, { childList: true, subtree: true, attributes: true });
-            }
-            if (document.body) {
-                observer.observe(document.body, { attributes: true, attributeFilter: ['class', 'style'] });
+            var observer = new MutationObserver(scheduleUpdate);
+            if (document.documentElement) {
+                observer.observe(document.documentElement, {
+                    childList: true,
+                    subtree: true,
+                    attributes: true,
+                    attributeFilter: ['class', 'style', 'src']
+                });
             }
         }
     })();
@@ -120,12 +221,59 @@ struct WebView: UIViewRepresentable {
         }
     }
 
-    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
+    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler, WKDownloadDelegate {
         weak var webView: WKWebView?
+        let downloadManager: VideoDownloadManager
         var onThemeChange: (Color, Bool) -> Void
+        var onNavigationStateChange: (URL?, Bool) -> Void
 
-        init(onThemeChange: @escaping (Color, Bool) -> Void) {
+        private var urlObservation: NSKeyValueObservation?
+        private var canGoBackObservation: NSKeyValueObservation?
+        private var goBackObserver: NSObjectProtocol?
+        private var activeDownloads: [ObjectIdentifier: (tempURL: URL, filename: String)] = [:]
+
+        init(
+            downloadManager: VideoDownloadManager,
+            onThemeChange: @escaping (Color, Bool) -> Void,
+            onNavigationStateChange: @escaping (URL?, Bool) -> Void
+        ) {
+            self.downloadManager = downloadManager
             self.onThemeChange = onThemeChange
+            self.onNavigationStateChange = onNavigationStateChange
+        }
+
+        deinit {
+            if let goBackObserver {
+                NotificationCenter.default.removeObserver(goBackObserver)
+            }
+        }
+
+        func attach(to webView: WKWebView) {
+            self.webView = webView
+            urlObservation = webView.observe(\.url, options: [.new]) { [weak self] view, _ in
+                self?.notifyNavigationState(view)
+            }
+            canGoBackObservation = webView.observe(\.canGoBack, options: [.new]) { [weak self] view, _ in
+                self?.notifyNavigationState(view)
+            }
+            if let goBackObserver {
+                NotificationCenter.default.removeObserver(goBackObserver)
+            }
+            goBackObserver = NotificationCenter.default.addObserver(
+                forName: .chanWebViewGoBack,
+                object: nil,
+                queue: .main
+            ) { [weak webView] _ in
+                webView?.goBack()
+            }
+        }
+
+        private func notifyNavigationState(_ webView: WKWebView) {
+            let currentURL = webView.url
+            let canGoBack = webView.canGoBack
+            DispatchQueue.main.async {
+                self.onNavigationStateChange(currentURL, canGoBack)
+            }
         }
 
         @objc func handleRefresh(_ sender: UIRefreshControl) {
@@ -136,14 +284,26 @@ struct WebView: UIViewRepresentable {
             _ userContentController: WKUserContentController,
             didReceive message: WKScriptMessage
         ) {
-            guard message.name == "themeColor", let rawColor = message.body as? String else {
+            if message.name == "themeColor", let rawColor = message.body as? String {
+                guard let (color, isDark) = Self.parseCSSColor(rawColor) else {
+                    return
+                }
+                DispatchQueue.main.async {
+                    self.onThemeChange(color, isDark)
+                }
                 return
             }
-            guard let (color, isDark) = Self.parseCSSColor(rawColor) else {
-                return
-            }
-            DispatchQueue.main.async {
-                self.onThemeChange(color, isDark)
+
+            if message.name == "downloadVideo",
+               let payload = message.body as? [String: Any],
+               let urlString = payload["url"] as? String,
+               let url = URL(string: urlString) {
+                let filename = payload["filename"] as? String
+                downloadManager.download(
+                    url: url,
+                    suggestedFilename: filename,
+                    cookieStore: webView?.configuration.websiteDataStore.httpCookieStore
+                )
             }
         }
 
@@ -174,6 +334,7 @@ struct WebView: UIViewRepresentable {
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             webView.scrollView.refreshControl?.endRefreshing()
+            notifyNavigationState(webView)
         }
 
         func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
@@ -189,6 +350,11 @@ struct WebView: UIViewRepresentable {
             decidePolicyFor navigationAction: WKNavigationAction,
             decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
         ) {
+            if navigationAction.shouldPerformDownload {
+                decisionHandler(.download)
+                return
+            }
+
             guard let targetURL = navigationAction.request.url else {
                 decisionHandler(.allow)
                 return
@@ -202,6 +368,58 @@ struct WebView: UIViewRepresentable {
             }
 
             decisionHandler(.allow)
+        }
+
+        func webView(
+            _ webView: WKWebView,
+            decidePolicyFor navigationResponse: WKNavigationResponse,
+            decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void
+        ) {
+            if !navigationResponse.canShowMIMEType {
+                decisionHandler(.download)
+                return
+            }
+            decisionHandler(.allow)
+        }
+
+        func webView(
+            _ webView: WKWebView,
+            navigationAction: WKNavigationAction,
+            didBecome download: WKDownload
+        ) {
+            download.delegate = self
+        }
+
+        func webView(
+            _ webView: WKWebView,
+            navigationResponse: WKNavigationResponse,
+            didBecome download: WKDownload
+        ) {
+            download.delegate = self
+        }
+
+        func download(
+            _ download: WKDownload,
+            decideDestinationUsing response: URLResponse,
+            suggestedFilename: String,
+            completionHandler: @escaping (URL?) -> Void
+        ) {
+            let safeName = VideoDownloadManager.sanitizeFilename(suggestedFilename, fallbackURL: response.url)
+            let dest = FileManager.default.temporaryDirectory
+                .appendingPathComponent(UUID().uuidString + "_" + safeName)
+            activeDownloads[ObjectIdentifier(download)] = (dest, safeName)
+            completionHandler(dest)
+        }
+
+        func downloadDidFinish(_ download: WKDownload) {
+            guard let info = activeDownloads.removeValue(forKey: ObjectIdentifier(download)) else {
+                return
+            }
+            downloadManager.handleDownloadedFile(at: info.tempURL, preferredFilename: info.filename)
+        }
+
+        func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
+            activeDownloads.removeValue(forKey: ObjectIdentifier(download))
         }
 
         func webView(

@@ -44,5 +44,9 @@
 	<string>Permite usar la cámara para capturar contenido.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Permite usar el micrófono al grabar video o audio.</string>
+	<key>UIFileSharingEnabled</key>
+	<true/>
+	<key>LSSupportsOpeningDocumentsInPlace</key>
+	<true/>
 </dict>
 </plist>
