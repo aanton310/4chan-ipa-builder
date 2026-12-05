@@ -103,6 +103,11 @@ struct WebView: UIViewRepresentable {
             }
         }
 
+        function extractExt(rawUrl) {
+            var match = (rawUrl || '').match(/\\.(webm|mp4|mov|m4v)(?:\\?.*|#.*)?$/i);
+            return match ? match[1].toUpperCase() : 'VIDEO';
+        }
+
         function requestVideoDownload(rawUrl, suggestedName) {
             var absUrl = resolveURL(rawUrl);
             if (!absUrl) return;
@@ -114,15 +119,13 @@ struct WebView: UIViewRepresentable {
             }
         }
 
-        function createDownloadButton(url, filename, floating) {
+        function createDownloadButton(url, filename, label) {
             var btn = document.createElement('button');
             btn.type = 'button';
             btn.className = 'chan-video-dl-btn';
-            btn.textContent = floating ? '⬇ Descargar' : '⬇';
+            btn.textContent = label || ('⬇ Descargar ' + extractExt(url));
             btn.setAttribute('aria-label', 'Descargar video');
-            btn.style.cssText = floating
-                ? 'position:absolute;top:8px;right:8px;z-index:9999;background:rgba(17,119,67,0.92);color:#fff;border:1px solid rgba(255,255,255,0.28);border-radius:14px;padding:4px 10px;font-size:12px;font-weight:600;line-height:1.2;cursor:pointer;backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px);'
-                : 'display:inline-flex;align-items:center;justify-content:center;margin-left:6px;padding:2px 7px;background:#117743;color:#fff;border:none;border-radius:6px;font-size:11px;font-weight:700;line-height:1.3;vertical-align:middle;cursor:pointer;';
+            btn.style.cssText = 'display:inline-flex;align-items:center;gap:4px;padding:5px 11px;background:#117743;color:#fff;border:1px solid rgba(255,255,255,0.25);border-radius:14px;font-size:12px;font-weight:700;line-height:1.2;cursor:pointer;box-shadow:0 1px 3px rgba(0,0,0,0.2);';
 
             btn.addEventListener('click', function(e) {
                 e.preventDefault();
@@ -133,18 +136,30 @@ struct WebView: UIViewRepresentable {
         }
 
         function enhanceVideoLinks() {
-            var fileTexts = document.querySelectorAll('.fileText');
-            for (var i = 0; i < fileTexts.length; i++) {
-                var container = fileTexts[i];
-                if (container.dataset.chanDlBound === '1') continue;
-                var link = container.querySelector('a[href]');
+            var fileDivs = document.querySelectorAll('.file');
+            for (var i = 0; i < fileDivs.length; i++) {
+                var fileDiv = fileDivs[i];
+                if (fileDiv.dataset.chanDlBound === '1') continue;
+
+                var thumbLink = fileDiv.querySelector('a.fileThumb[href]');
+                var textLink = fileDiv.querySelector('.fileText a[href]');
+                var link = (thumbLink && VIDEO_REGEX.test(thumbLink.getAttribute('href') || '')) ? thumbLink : textLink;
                 if (!link) continue;
+
                 var href = link.getAttribute('href') || '';
                 if (!VIDEO_REGEX.test(href)) continue;
 
-                container.dataset.chanDlBound = '1';
-                var suggested = link.getAttribute('download') || link.getAttribute('title') || link.textContent || '';
-                container.appendChild(createDownloadButton(href, suggested, false));
+                fileDiv.dataset.chanDlBound = '1';
+                var suggested = (textLink && (textLink.getAttribute('download') || textLink.getAttribute('title') || textLink.textContent))
+                    || link.getAttribute('download')
+                    || link.getAttribute('title')
+                    || '';
+
+                var bar = document.createElement('div');
+                bar.className = 'chan-dl-bar';
+                bar.style.cssText = 'clear:both;display:block;padding:4px 5px 6px 5px;margin:2px 0;';
+                bar.appendChild(createDownloadButton(href, suggested));
+                fileDiv.appendChild(bar);
             }
 
             var videos = document.querySelectorAll('video');
@@ -159,47 +174,43 @@ struct WebView: UIViewRepresentable {
                 if (!src || !VIDEO_REGEX.test(src)) continue;
 
                 var parent = video.parentElement;
-                if (!parent) continue;
+                if (!parent || parent.closest('.file')) continue;
                 video.dataset.chanDlVideoBound = '1';
 
-                if (parent !== document.body) {
-                    var parentStyle = getComputedStyle(parent);
-                    if (parentStyle.position === 'static') {
-                        parent.style.position = 'relative';
-                    }
-                    if (!parent.querySelector('.chan-video-dl-btn')) {
-                        var fileText = parent.closest('.file') ? parent.closest('.file').querySelector('.fileText a[href]') : null;
-                        var name = fileText ? (fileText.getAttribute('title') || fileText.textContent || '') : '';
-                        parent.appendChild(createDownloadButton(src, name, true));
-                    }
+                if (parent !== document.body && !parent.querySelector('.chan-video-dl-btn')) {
+                    var bar2 = document.createElement('div');
+                    bar2.className = 'chan-dl-bar';
+                    bar2.style.cssText = 'clear:both;display:block;padding:6px 5px;';
+                    bar2.appendChild(createDownloadButton(src, ''));
+                    parent.appendChild(bar2);
                 }
             }
         }
 
-        ensureViewport();
-        reportTheme();
-        enhanceVideoLinks();
-        window.addEventListener('load', function() {
+        window.__chanEnhance = function() {
+            ensureViewport();
             reportTheme();
             enhanceVideoLinks();
-        });
+        };
+
+        window.__chanEnhance();
+        window.addEventListener('load', window.__chanEnhance);
 
         if (typeof MutationObserver !== 'undefined') {
-            var updateTimer = null;
+            var pendingRun = false;
             var scheduleUpdate = function() {
-                clearTimeout(updateTimer);
-                updateTimer = setTimeout(function() {
-                    reportTheme();
-                    enhanceVideoLinks();
-                }, 120);
+                if (pendingRun) return;
+                pendingRun = true;
+                setTimeout(function() {
+                    pendingRun = false;
+                    window.__chanEnhance();
+                }, 250);
             };
             var observer = new MutationObserver(scheduleUpdate);
             if (document.documentElement) {
                 observer.observe(document.documentElement, {
                     childList: true,
-                    subtree: true,
-                    attributes: true,
-                    attributeFilter: ['class', 'style', 'src']
+                    subtree: true
                 });
             }
         }
@@ -335,6 +346,7 @@ struct WebView: UIViewRepresentable {
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             webView.scrollView.refreshControl?.endRefreshing()
             notifyNavigationState(webView)
+            webView.evaluateJavaScript("window.__chanEnhance && window.__chanEnhance();")
         }
 
         func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
