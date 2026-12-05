@@ -3,6 +3,10 @@ options:
   bundleIdPrefix: com.custom.wrapper
   deploymentTarget:
     iOS: "16.0"
+packages:
+  FFmpegKitSPM:
+    url: https://github.com/tylerjonesio/ffmpeg-kit-spm.git
+    branch: main
 targets:
   ChanClient:
     type: application
@@ -10,6 +14,9 @@ targets:
     sources:
       - Sources
       - Resources/Assets.xcassets
+    dependencies:
+      - package: FFmpegKitSPM
+        product: FFmpeg-Kit
     settings:
       base:
         INFOPLIST_FILE: Info.plist

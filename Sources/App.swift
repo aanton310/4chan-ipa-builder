@@ -49,17 +49,25 @@ struct ContentView: View {
                         HStack(spacing: 8) {
                             ProgressView()
                                 .tint(.white)
-                            Text(downloadManager.activeFileName ?? "Descargando video...")
+                            Text(
+                                downloadManager.isConverting
+                                ? "Convirtiendo a MP4: \(downloadManager.activeFileName ?? "")"
+                                : (downloadManager.activeFileName ?? "Descargando video...")
+                            )
                                 .font(.caption.weight(.semibold))
                                 .lineLimit(1)
                             Spacer(minLength: 8)
-                            Text("\(Int(downloadManager.progress * 100))%")
-                                .font(.caption2.monospacedDigit())
-                                .opacity(0.85)
+                            if !downloadManager.isConverting {
+                                Text("\(Int(downloadManager.progress * 100))%")
+                                    .font(.caption2.monospacedDigit())
+                                    .opacity(0.85)
+                            }
                         }
-                        ProgressView(value: downloadManager.progress)
-                            .progressViewStyle(.linear)
-                            .tint(.green)
+                        if !downloadManager.isConverting {
+                            ProgressView(value: downloadManager.progress)
+                                .progressViewStyle(.linear)
+                                .tint(.green)
+                        }
                     }
                     .foregroundStyle(.white)
                     .padding(.horizontal, 14)

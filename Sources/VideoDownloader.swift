@@ -1,3 +1,9 @@
+#if canImport(FFmpeg_Kit)
+import FFmpeg_Kit
+#endif
+#if canImport(ffmpegkit)
+import ffmpegkit
+#endif
 import Foundation
 import Photos
 import SwiftUI
@@ -12,6 +18,7 @@ final class VideoDownloadManager: NSObject, ObservableObject, URLSessionDownload
     }
 
     @Published var isDownloading = false
+    @Published var isConverting = false
     @Published var progress: Double = 0
     @Published var activeFileName: String?
     @Published var statusBanner: StatusBanner?
@@ -36,6 +43,7 @@ final class VideoDownloadManager: NSObject, ObservableObject, URLSessionDownload
         DispatchQueue.main.async {
             self.dismissWorkItem?.cancel()
             self.isDownloading = true
+            self.isConverting = false
             self.progress = 0
             self.activeFileName = resolvedName
             self.statusBanner = nil
@@ -116,35 +124,86 @@ final class VideoDownloadManager: NSObject, ObservableObject, URLSessionDownload
         }
     }
 
-    private func setPendingFilename(_ name: String, for taskId: Int) {
-        filenamesLock.lock()
-        pendingFilenames[taskId] = name
-        filenamesLock.unlock()
-    }
-
-    private func popPendingFilename(for taskId: Int) -> String? {
-        filenamesLock.lock()
-        defer { filenamesLock.unlock() }
-        return pendingFilenames.removeValue(forKey: taskId)
-    }
-
     func handleDownloadedFile(at tempURL: URL, preferredFilename: String) {
         let safeName = Self.sanitizeFilename(preferredFilename, fallbackURL: tempURL)
+        let ext = (safeName as NSString).pathExtension.lowercased()
 
+        if ext == "webm" {
+            convertWebMAndSave(tempWebMURL: tempURL, originalFilename: safeName)
+            return
+        }
+
+        persistAndSaveToPhotosIfPossible(sourceURL: tempURL, filename: safeName)
+    }
+
+    private func convertWebMAndSave(tempWebMURL: URL, originalFilename: String) {
+        let mp4Name = ((originalFilename as NSString).deletingPathExtension) + ".mp4"
+        let tempMP4URL = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString + "_" + mp4Name)
+
+        DispatchQueue.main.async {
+            self.isDownloading = true
+            self.isConverting = true
+            self.activeFileName = mp4Name
+        }
+
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self else { return }
+            let args = [
+                "-y",
+                "-i", tempWebMURL.path,
+                "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2",
+                "-c:v", "h264_videotoolbox",
+                "-allow_sw", "1",
+                "-b:v", "5000k",
+                "-pix_fmt", "yuv420p",
+                "-c:a", "aac",
+                "-b:a", "192k",
+                "-ac", "2",
+                "-movflags", "+faststart",
+                tempMP4URL.path
+            ]
+
+            let session = FFmpegKit.execute(withArguments: args)
+            let success = ReturnCode.isSuccess(session?.getReturnCode())
+                && FileManager.default.fileExists(atPath: tempMP4URL.path)
+
+            if success {
+                try? FileManager.default.removeItem(at: tempWebMURL)
+                self.persistAndSaveToPhotosIfPossible(sourceURL: tempMP4URL, filename: mp4Name)
+            } else {
+                try? FileManager.default.removeItem(at: tempMP4URL)
+                self.persistAndSaveToPhotosIfPossible(
+                    sourceURL: tempWebMURL,
+                    filename: originalFilename,
+                    conversionFailed: true
+                )
+            }
+        }
+    }
+
+    private func persistAndSaveToPhotosIfPossible(
+        sourceURL: URL,
+        filename: String,
+        conversionFailed: Bool = false
+    ) {
         let savedURL: URL
         do {
-            savedURL = try saveToAppDocuments(from: tempURL, filename: safeName)
+            savedURL = try saveToAppDocuments(from: sourceURL, filename: filename)
         } catch {
             showBanner(message: "No se pudo guardar el video: \(error.localizedDescription)", isError: true, savedFileURL: nil)
             return
         }
 
         if UIVideoAtPathIsCompatibleWithSavedPhotosAlbum(savedURL.path) {
-            saveVideoToPhotosLibrary(fileURL: savedURL, displayName: safeName)
+            saveVideoToPhotosLibrary(fileURL: savedURL, displayName: filename)
         } else {
+            let prefix = conversionFailed
+                ? "No se pudo convertir WEBM; guardado en Archivos: "
+                : "Guardado en Archivos > 4chan: "
             showBanner(
-                message: "Guardado en Archivos > 4chan: \(safeName)",
-                isError: false,
+                message: prefix + filename,
+                isError: conversionFailed,
                 savedFileURL: savedURL
             )
             DispatchQueue.main.async {
@@ -194,7 +253,7 @@ final class VideoDownloadManager: NSObject, ObservableObject, URLSessionDownload
             }) { [weak self] success, error in
                 if success {
                     self?.showBanner(
-                        message: "Guardado en Fotos y Archivos: \(displayName)",
+                        message: "Guardado en Carrete y Archivos: \(displayName)",
                         isError: false,
                         savedFileURL: fileURL
                     )
@@ -217,8 +276,8 @@ final class VideoDownloadManager: NSObject, ObservableObject, URLSessionDownload
                 performSave()
             default:
                 self?.showBanner(
-                    message: "Guardado en Archivos > 4chan: \(displayName)",
-                    isError: false,
+                    message: "Permiso de Fotos denegado; guardado en Archivos: \(displayName)",
+                    isError: true,
                     savedFileURL: fileURL
                 )
                 DispatchQueue.main.async {
@@ -252,6 +311,7 @@ final class VideoDownloadManager: NSObject, ObservableObject, URLSessionDownload
     private func showBanner(message: String, isError: Bool, savedFileURL: URL?) {
         DispatchQueue.main.async {
             self.isDownloading = false
+            self.isConverting = false
             self.progress = 0
             self.activeFileName = nil
             self.statusBanner = StatusBanner(
@@ -267,6 +327,18 @@ final class VideoDownloadManager: NSObject, ObservableObject, URLSessionDownload
             self.dismissWorkItem = item
             DispatchQueue.main.asyncAfter(deadline: .now() + 6.0, execute: item)
         }
+    }
+
+    private func setPendingFilename(_ name: String, for taskId: Int) {
+        filenamesLock.lock()
+        pendingFilenames[taskId] = name
+        filenamesLock.unlock()
+    }
+
+    private func popPendingFilename(for taskId: Int) -> String? {
+        filenamesLock.lock()
+        defer { filenamesLock.unlock() }
+        return pendingFilenames.removeValue(forKey: taskId)
     }
 
     static func sanitizeFilename(_ raw: String?, fallbackURL: URL?) -> String {

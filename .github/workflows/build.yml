@@ -51,6 +51,7 @@ jobs:
       - name: Verify App Bundle
         run: |
           ls -la build/Build/Products/Release-iphoneos/ChanClient.app
+          ls -la build/Build/Products/Release-iphoneos/ChanClient.app/Frameworks || true
           plutil -p build/Build/Products/Release-iphoneos/ChanClient.app/Info.plist
 
       - name: Package IPA
