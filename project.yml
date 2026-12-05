@@ -17,6 +17,7 @@ targets:
     dependencies:
       - package: FFmpegKitSPM
         product: FFmpeg-Kit
+        embed: true
     settings:
       base:
         INFOPLIST_FILE: Info.plist
