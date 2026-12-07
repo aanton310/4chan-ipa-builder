@@ -54,7 +54,16 @@ struct WebView: UIViewRepresentable {
         webView.scrollView.refreshControl = refreshControl
         context.coordinator.attach(to: webView)
 
-        webView.load(URLRequest(url: url))
+        let cacheTypes: Set<String> = [
+            WKWebsiteDataTypeDiskCache,
+            WKWebsiteDataTypeMemoryCache,
+            WKWebsiteDataTypeOfflineWebApplicationCache,
+            WKWebsiteDataTypeServiceWorkerRegistrations
+        ]
+        WKWebsiteDataStore.default().removeData(ofTypes: cacheTypes, modifiedSince: .distantPast) {
+            let request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 30)
+            webView.load(request)
+        }
         return webView
     }
 
@@ -288,7 +297,11 @@ struct WebView: UIViewRepresentable {
         }
 
         @objc func handleRefresh(_ sender: UIRefreshControl) {
-            webView?.reload()
+            if let current = webView?.url {
+                webView?.load(URLRequest(url: current, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 30))
+            } else {
+                webView?.reloadFromOrigin()
+            }
         }
 
         func userContentController(
@@ -355,6 +368,14 @@ struct WebView: UIViewRepresentable {
 
         func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
             webView.scrollView.refreshControl?.endRefreshing()
+        }
+
+        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+            if let current = webView.url {
+                webView.load(URLRequest(url: current, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 30))
+            } else {
+                webView.reloadFromOrigin()
+            }
         }
 
         func webView(
